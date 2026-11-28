@@ -1,4 +1,4 @@
-git config--global user.name "sprabhu0809-ind" import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
+import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import {
   Bell,
   Home,
@@ -172,19 +172,19 @@ function TopHeader() {
   const query = search.trim().toLowerCase();
   const hits = query
     ? db
-      .listCompanies()
-      .filter((c) =>
-        `${c.name} ${c.city} ${c.destination} ${c.cnfCode} ${c.products.join(" ")}`
-          .toLowerCase()
-          .includes(query),
-      )
-      .slice(0, 6)
+        .listCompanies()
+        .filter((c) =>
+          `${c.name} ${c.city} ${c.destination} ${c.cnfCode} ${c.products.join(" ")}`
+            .toLowerCase()
+            .includes(query),
+        )
+        .slice(0, 6)
     : [];
   const packHits = query
     ? db
-      .listShipments()
-      .filter((s) => `${s.code} ${s.legacyCode} ${s.number}`.toLowerCase().includes(query))
-      .slice(0, 3)
+        .listShipments()
+        .filter((s) => `${s.code} ${s.legacyCode} ${s.number}`.toLowerCase().includes(query))
+        .slice(0, 3)
     : [];
   return (
     <>

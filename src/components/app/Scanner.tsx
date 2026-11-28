@@ -1,5 +1,6 @@
 import { useNavigate } from "@tanstack/react-router";
 import {
+  Camera,
   CheckCircle2,
   CreditCard,
   PenLine,
@@ -10,8 +11,10 @@ import {
   Wifi,
   X,
 } from "lucide-react";
+import { ClientOnly } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
+import { LiveCameraQCScanner } from "@/components/LiveCameraQCScanner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import * as db from "@/services/dbService";
@@ -33,10 +36,11 @@ export function Scanner() {
   const navigate = useNavigate();
   const shipments = db.listShipments();
   const [supported, setSupported] = useState(false);
-  const [mode, setMode] = useState<"card" | "phone" | "write">("card");
+  const [mode, setMode] = useState<"card" | "phone" | "write" | "camera">("card");
   const [code, setCode] = useState("");
   const [writeCode, setWriteCode] = useState(shipments[0]?.code ?? "PKG-QAQC-8092");
   const [broadcastCode, setBroadcastCode] = useState(shipments[0]?.code ?? "PKG-QAQC-8092");
+  const [cameraPackCode, setCameraPackCode] = useState(shipments[0]?.code ?? "PKG-QAQC-8092");
   const [status, setStatus] = useState("");
   const [scanning, setScanning] = useState(false);
   const [listeningSync, setListeningSync] = useState(false);
@@ -213,6 +217,16 @@ export function Scanner() {
               <PenLine className="size-4" />
               Write NFC Tag
             </Button>
+            <Button
+              role="tab"
+              aria-selected={mode === "camera"}
+              variant={mode === "camera" ? "default" : "outline"}
+              onClick={() => setMode("camera")}
+              className={mode === "camera" ? "" : "border-primary/40 text-primary"}
+            >
+              <Camera className="size-4" />
+              Live AI Produce Scan
+            </Button>
           </div>
 
           {mode === "card" && (
@@ -355,6 +369,69 @@ export function Scanner() {
                 <PenLine className="size-4" />
                 Write {writeCode} to NFC Tag
               </Button>
+            </div>
+          )}
+
+          {mode === "camera" && (
+            <div className="mt-5 space-y-4 rounded-xl border bg-card p-5">
+              <div>
+                <h2 className="text-base font-bold">Effortless 1-Tap Live AI Produce Scan</h2>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Snap any fruit or vegetable with your front or back camera to inspect Freshness %
+                  and Moisture Content % via Gemini 2.5 Flash.
+                </p>
+                <select
+                  aria-label="Attach scan to Pack Code"
+                  value={cameraPackCode}
+                  onChange={(e) => setCameraPackCode(e.target.value)}
+                  className="mt-3 h-10 w-full rounded-md border bg-card px-3 text-sm"
+                >
+                  {shipments.slice(0, 30).map((s) => (
+                    <option key={s.code} value={s.code}>
+                      {s.code} — {db.getCompany(s.companyId)?.city} →{" "}
+                      {db.getCompany(s.companyId)?.destination}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <ClientOnly fallback={<div className="h-64 animate-pulse rounded-2xl bg-muted" />}>
+                <LiveCameraQCScanner
+                  packCode={cameraPackCode}
+                  produceName={
+                    db.getCompany(db.getShipment(cameraPackCode)?.companyId ?? "")?.catalog[0]
+                      ?.name ?? "Fresh Produce"
+                  }
+                  onAnalyzed={(report, previewUrl) => {
+                    db.recordVisionCheck(
+                      cameraPackCode,
+                      {
+                        qcScore: report.qaScore,
+                        condition: report.qcVerdict,
+                        moldRisk:
+                          report.contaminationRiskPercent >= 50
+                            ? "High"
+                            : report.contaminationRiskPercent >= 25
+                              ? "Moderate"
+                              : "Low",
+                        defects: report.defectsDetected.length
+                          ? report.defectsDetected.join(", ")
+                          : "None",
+                        moisturePercent: report.moistureContentPercent,
+                        safeWindow: report.safeConsumptionWindow,
+                        summary: `${report.detectedItem}: ${report.surfaceCondition}`,
+                        recommendation: report.storageRecommendation,
+                        source: "Gemini 2.5 Flash Vision",
+                        analyzedAt: report.analyzedAt,
+                      },
+                      previewUrl,
+                      user?.name ?? "Field Operator",
+                    );
+                    toast.success(
+                      `Saved ${report.detectedItem} QC (${report.freshnessPercent}% Fresh) to ${cameraPackCode}`,
+                    );
+                  }}
+                />
+              </ClientOnly>
             </div>
           )}
 

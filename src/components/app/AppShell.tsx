@@ -184,7 +184,7 @@ function TopHeader() {
     ? db
         .listShipments()
         .filter((s) => `${s.code} ${s.legacyCode} ${s.number}`.toLowerCase().includes(query))
-        .slice(0, 3)
+        .slice(0, 4)
     : [];
   return (
     <>
@@ -302,6 +302,8 @@ function TopHeader() {
               "Trichy",
               "Salem",
               "Oddanchatram",
+              "Erode",
+              "Tirunelveli",
             ].map((h) => (
               <option key={h}>{h}</option>
             ))}

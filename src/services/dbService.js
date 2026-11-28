@@ -299,23 +299,73 @@ export function predictShelfLife(tempC, moisture) {
   };
 }
 
-// ---- Pan-India Firestore-style companies, shipments, stop/weather events & saved scans ----
-const TRANSIT_KEY = "dz_transit_v2";
+// ---- Pan-India 150-company / ~675-truck directory + lightweight delta persistence ----
+const TRANSIT_KEY = "dz_transit_v3";
 /** @type {import('./transitSeed').TransitDb | null} */
 let transitCache = null;
-function transit() {
-  // FIRESTORE_DB_HOOK: companies, shipments, stopLogs, weatherEvents and scanHistory onSnapshot.
-  if (transitCache) return transitCache;
-  const raw = localStorage.getItem(TRANSIT_KEY);
-  transitCache = raw ? JSON.parse(raw) : buildTransitSeed();
-  if (transitCache && !Array.isArray(transitCache.recalls)) transitCache.recalls = [];
-  if (!raw) localStorage.setItem(TRANSIT_KEY, JSON.stringify(transitCache));
-  return /** @type {import('./transitSeed').TransitDb} */ (transitCache);
+
+function applySavedDeltas(/** @type {import('./transitSeed').TransitDb} */ base) {
+  try {
+    const raw = localStorage.getItem(TRANSIT_KEY);
+    if (!raw) return base;
+    const saved = JSON.parse(raw);
+    if (Array.isArray(saved.scans)) base.scans = saved.scans;
+    if (Array.isArray(saved.recalls)) base.recalls = saved.recalls;
+    const overrides = saved.overrides ?? {};
+    for (const s of base.shipments) {
+      const ov = overrides[s.code];
+      if (!ov) continue;
+      if (typeof ov.progress === "number") s.progress = ov.progress;
+      if (typeof ov.speed === "number") s.speed = ov.speed;
+      if (typeof ov.quarantined === "boolean") s.quarantined = ov.quarantined;
+      if (typeof ov.qcScore === "number") s.qcScore = ov.qcScore;
+      if (typeof ov.qcStatus === "string") s.qcStatus = ov.qcStatus;
+      if (Array.isArray(ov.childBatches)) s.childBatches = ov.childBatches;
+      if (Array.isArray(ov.visionChecks)) s.visionChecks = ov.visionChecks;
+      if (Array.isArray(ov.extraEvents)) s.events.push(...ov.extraEvents);
+    }
+  } catch {
+    // Ignore corrupt local delta
+  }
+  return base;
 }
+
+/** @type {Record<string, any>} */
+let transitOverrides = {};
+
+function transit() {
+  if (transitCache) return transitCache;
+  try {
+    const raw = localStorage.getItem(TRANSIT_KEY);
+    if (raw) transitOverrides = JSON.parse(raw).overrides ?? {};
+  } catch {
+    transitOverrides = {};
+  }
+  transitCache = applySavedDeltas(buildTransitSeed());
+  return transitCache;
+}
+
+function recordOverride(/** @type {string} */ code, /** @type {Record<string, unknown>} */ patch) {
+  transitOverrides[code] = { ...(transitOverrides[code] ?? {}), ...patch };
+}
+
 function saveTransit() {
-  localStorage.setItem(TRANSIT_KEY, JSON.stringify(transitCache));
+  if (!transitCache) return;
+  try {
+    localStorage.setItem(
+      TRANSIT_KEY,
+      JSON.stringify({
+        scans: transitCache.scans.slice(0, 60),
+        recalls: transitCache.recalls.slice(0, 30),
+        overrides: transitOverrides,
+      }),
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
   emit();
 }
+
 export const listCompanies = () => transit().companies;
 /** @param {string} id */
 export const getCompany = (id) => listCompanies().find((c) => c.id === id);
@@ -340,36 +390,48 @@ export function recordCnfScan(code, method, userId) {
     scanMode: method,
     locationName: s.stops[Math.min(4, Math.floor(s.progress / 20))]?.name ?? "Transit corridor",
   });
-  s.events.push({
+  const ev = {
     id: uid("tap"),
     at,
     type: "NFC",
     title: method,
     note: `QA/QC Pack Code ${s.code} matched to shipment record.`,
     location: s.stops[Math.min(4, Math.floor(s.progress / 20))]?.name ?? "Transit corridor",
+  };
+  s.events.push(ev);
+  recordOverride(s.code, {
+    extraEvents: [...(transitOverrides[s.code]?.extraEvents ?? []), ev].slice(-25),
   });
   saveTransit();
   return true;
 }
 /** @param {string | null} userId */
 export const savedCnfScans = (userId) => transit().scans.filter((s) => s.userId === userId);
-/** @param {string} code */
-export function advanceShipment(code) {
+/** @param {string} code @param {number} [nextProgress] */
+export function advanceShipment(code, nextProgress) {
   const s = getShipment(code);
-  if (!s || s.progress >= 100 || s.quarantined) return;
-  s.progress = Math.min(100, s.progress + 2);
-  if (s.progress === 100) {
+  if (!s || s.quarantined) return;
+  const target =
+    typeof nextProgress === "number"
+      ? Math.min(100, Math.max(0, nextProgress))
+      : Math.min(100, s.progress + 2);
+  if (s.progress >= 100 && target >= 100) return;
+  s.progress = target;
+  if (s.progress >= 100) {
+    s.progress = 100;
     s.speed = 0;
     s.eta = Date.now();
   }
-  s.events.push({
+  const ev = {
     id: uid("gps"),
     at: Date.now(),
     type: "GPS",
-    title: s.progress === 100 ? "Delivered at destination" : "Simulated GPS update",
-    note: `${s.progress}% complete · ${Math.round((s.totalKm * s.progress) / 100)} km covered`,
+    title: s.progress >= 100 ? "Delivered at destination" : "Live corridor update",
+    note: `${Math.round(s.progress)}% complete · ${Math.round((s.totalKm * s.progress) / 100)} km covered`,
     location: s.stops[Math.min(5, Math.floor(s.progress / 20))]?.name ?? s.highway,
-  });
+  };
+  s.events.push(ev);
+  recordOverride(s.code, { progress: s.progress, speed: s.speed });
   saveTransit();
 }
 
@@ -382,14 +444,15 @@ export function triggerBatchRecall(code, by, reason = "Emergency contamination r
   s.qcStatus = "QUARANTINED";
   s.speed = 0;
   s.childBatches = s.childBatches.map((cb) => ({ ...cb, status: "QUARANTINED" }));
-  s.events.push({
+  const ev = {
     id: uid("rcl"),
     at,
     type: "Stop",
     title: "EMERGENCY RECALL — QUARANTINED",
     note: `${reason}. Linked hubs notified: ${s.childBatches.map((b) => b.hub).join(", ")}.`,
     location: s.stops[Math.min(4, Math.floor(s.progress / 20))]?.name ?? s.highway,
-  });
+  };
+  s.events.push(ev);
   const recall = {
     id: uid("rec"),
     packCode: s.code,
@@ -400,6 +463,13 @@ export function triggerBatchRecall(code, by, reason = "Emergency contamination r
     at,
   };
   transit().recalls.unshift(recall);
+  recordOverride(s.code, {
+    quarantined: true,
+    qcStatus: "QUARANTINED",
+    speed: 0,
+    childBatches: s.childBatches,
+    extraEvents: [...(transitOverrides[s.code]?.extraEvents ?? []), ev].slice(-25),
+  });
   cloudLog("recalls", recall);
   addAlert({
     level: "critical",
@@ -419,6 +489,12 @@ export function restoreBatchRecall(code) {
   s.qcStatus = "QC PASSED — SAFE";
   s.speed = 56;
   s.childBatches = s.childBatches.map((cb) => ({ ...cb, status: "ACTIVE" }));
+  recordOverride(s.code, {
+    quarantined: false,
+    qcStatus: "QC PASSED — SAFE",
+    speed: 56,
+    childBatches: s.childBatches,
+  });
   saveTransit();
 }
 
@@ -426,7 +502,7 @@ export const listRecalls = () => transit().recalls;
 
 /**
  * @param {string} code
- * @param {{ qcScore:number, condition:string, moldRisk:string, summary:string, recommendation:string, source:string, analyzedAt:number }} result
+ * @param {{ qcScore:number, condition:string, moldRisk:string, defects?:string, moisturePercent?:number, safeWindow?:string, summary:string, recommendation:string, source:string, analyzedAt:number }} result
  * @param {string} previewUrl
  * @param {string} by
  */
@@ -449,24 +525,35 @@ export function recordVisionCheck(code, result, previewUrl, by) {
     qcScore: result.qcScore,
     condition: result.condition,
     moldRisk: result.moldRisk,
+    ...(result.defects !== undefined ? { defects: result.defects } : {}),
+    ...(result.moisturePercent !== undefined ? { moisturePercent: result.moisturePercent } : {}),
+    ...(result.safeWindow !== undefined ? { safeWindow: result.safeWindow } : {}),
     summary: result.summary,
     recommendation: result.recommendation,
     source: result.source,
     previewUrl,
   });
-  s.events.push({
+  const ev = {
     id: uid("vis"),
     at: result.analyzedAt,
     type: "NFC",
-    title: `AI Camera QC · ${result.condition} (${result.qcScore}/100)`,
+    title: `Live AI Camera QC · ${result.condition} (${result.qcScore}/100)`,
     note: `${result.summary} ${result.recommendation}`,
     location: s.stops[Math.min(4, Math.floor(s.progress / 20))]?.name ?? s.highway,
+  };
+  s.events.push(ev);
+  recordOverride(s.code, {
+    qcScore: s.qcScore,
+    qcStatus: s.qcStatus,
+    visionChecks: s.visionChecks.slice(0, 5),
+    extraEvents: [...(transitOverrides[s.code]?.extraEvents ?? []), ev].slice(-25),
   });
   cloudLog("scanHistory", {
     packCode: s.code,
-    scanMode: `AI Camera QC (${result.source})`,
+    scanMode: `Live AI Camera QC (${result.source})`,
     qcScore: result.qcScore,
     condition: result.condition,
+    moisturePercent: result.moisturePercent ?? null,
     scannedBy: by,
   });
   saveTransit();
@@ -477,20 +564,26 @@ export function recordNfcAnchor(code, by) {
   const s = getShipment(code);
   if (!s) return;
   const loc = s.stops[Math.min(4, Math.floor(s.progress / 20))]?.name ?? s.highway;
-  s.events.push({
+  const ev = {
     id: uid("anc"),
     at: Date.now(),
     type: "NFC",
     title: "NFC Checkpoint Anchor Re-Verified",
     note: `Dark-gap closed without GPS by ${by}. Seal & corridor verified.`,
     location: loc,
+  };
+  s.events.push(ev);
+  recordOverride(s.code, {
+    extraEvents: [...(transitOverrides[s.code]?.extraEvents ?? []), ev].slice(-25),
   });
   saveTransit();
 }
 
 export function resetTransit() {
+  transitOverrides = {};
   transitCache = buildTransitSeed();
-  saveTransit();
+  localStorage.removeItem(TRANSIT_KEY);
+  emit();
 }
 
 /** @param {string} companyId */

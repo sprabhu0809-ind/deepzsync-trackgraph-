@@ -461,14 +461,34 @@ export function ContaminationEngine({
                 originCity={company.city}
                 destinationHub={company.destination}
                 locationName={currentPos?.name ?? company.city}
-                onAnalyzed={(result, previewUrl) => {
+                onAnalyzed={(report, previewUrl) => {
                   db.recordVisionCheck(
                     shipment.code,
-                    result,
+                    {
+                      qcScore: report.qaScore,
+                      condition: report.qcVerdict,
+                      moldRisk:
+                        report.contaminationRiskPercent >= 50
+                          ? "High"
+                          : report.contaminationRiskPercent >= 25
+                            ? "Moderate"
+                            : "Low",
+                      defects: report.defectsDetected.length
+                        ? report.defectsDetected.join(", ")
+                        : "None",
+                      moisturePercent: report.moistureContentPercent,
+                      safeWindow: report.safeConsumptionWindow,
+                      summary: `${report.detectedItem}: ${report.surfaceCondition}`,
+                      recommendation: report.storageRecommendation,
+                      source: "Gemini 2.5 Flash Vision",
+                      analyzedAt: report.analyzedAt,
+                    },
                     previewUrl,
                     user?.name ?? "QC Inspector",
                   );
-                  toast.success(`Live AI QC: ${result.condition} (${result.qcScore}/100)`);
+                  toast.success(
+                    `Gemini AI QC: ${report.detectedItem} · ${report.freshnessPercent}% Fresh`,
+                  );
                 }}
               />
             </ClientOnly>

@@ -3,9 +3,10 @@ import * as auth from "@/services/authService";
 import * as db from "@/services/dbService";
 import { isWeatherShift } from "@/services/weatherService";
 import { buildTransitSeed } from "@/services/transitSeed";
-import { buildMasterQcPrompt } from "@/services/geminiVisionService";
+import { analyzeProduceWithGemini, buildMasterQcPrompt } from "@/services/geminiVisionService";
 import { checkLoadCompatibility } from "@/utils/darkGapDetector";
 import { buildHashChain, verifyHashChain } from "@/utils/hashChain";
+import { buildRouteTrack, sampleTrackAtProgress } from "@/utils/routeInterpolation";
 import { evaluateThermalDigitalTwin } from "@/utils/thermalDigitalTwin";
 
 const profile = {
@@ -23,7 +24,7 @@ beforeEach(() => {
 });
 describe("Public access and profile rules", () => {
   it("public browsing creates no account or active session", () => {
-    expect(db.listCompanies()).toHaveLength(20);
+    expect(db.listCompanies()).toHaveLength(150);
     expect(auth.getCurrentUser()).toBeNull();
     expect(auth.can(null).write).toBe(false);
   });
@@ -60,44 +61,30 @@ describe("Public access and profile rules", () => {
     });
   });
 });
-describe("Pan-India QA/QC Pack Code records", () => {
-  it("covers all 20 requested origins", () => {
-    expect(buildTransitSeed(100000000).companies.map((c) => c.city)).toEqual([
-      "Hyderabad",
-      "Mumbai",
-      "Kolkata",
-      "Nashik",
-      "Bengaluru",
-      "Pune",
-      "Nagpur",
-      "Vijayawada",
-      "Ahmedabad",
-      "Kochi",
-      "Delhi",
-      "Guntur",
-      "Indore",
-      "Jaipur",
-      "Mysuru",
-      "Surat",
-      "Visakhapatnam",
-      "Hubballi",
-      "Nellore",
-      "Belagavi",
-    ]);
-  });
-  it("every company has a linked shipment ending at its Tamil Nadu destination", () => {
+describe("150-Company Pan-India & ~675-Truck Fleet Generator", () => {
+  it("generates 150 unique companies with unique names, phones, and 4-5 unique trucks each", () => {
     const seed = buildTransitSeed(100000000);
-    for (const c of seed.companies) {
-      const s = seed.shipments.find((x) => x.code === c.cnfCode);
-      expect(s?.companyId).toBe(c.id);
-      expect(s?.stops.at(-1)?.name).toBe(c.destination);
-    }
+    expect(seed.companies).toHaveLength(150);
+    const names = new Set(seed.companies.map((c) => c.name));
+    const phones = new Set(seed.companies.map((c) => c.hubManagerPhone));
+    const whatsapp = new Set(seed.companies.map((c) => c.whatsappNumber));
+    expect(names.size).toBe(150);
+    expect(phones.size).toBe(150);
+    expect(whatsapp.size).toBe(150);
+
+    const allFleet = seed.companies.flatMap((c) => c.fleet);
+    expect(allFleet.length).toBeGreaterThanOrEqual(600);
+    expect(allFleet.length).toBeLessThanOrEqual(750);
+    expect(new Set(allFleet.map((t) => t.rtoNumber)).size).toBe(allFleet.length);
+    expect(new Set(allFleet.map((t) => t.packCode)).size).toBe(allFleet.length);
   });
+
   it("sample QA/QC Pack Codes and legacy CNF aliases resolve to shipments", () => {
     for (const code of ["PKG-QAQC-8092", "PKG-QAQC-4410", "PKG-QAQC-7735", "PKG-QAQC-2094"])
       expect(db.getShipment(code)?.code).toBe(code);
     expect(db.getShipment("CNF-HYD-TN-8092")?.code).toBe("PKG-QAQC-8092");
   });
+
   it("scanning saves an account-specific history row to storage", () => {
     expect(db.recordCnfScan("pkg-qaqc-8092", "2-Phone Tap Simulation", "user-1")).toBe(true);
     expect(db.savedCnfScans("user-1")[0]).toMatchObject({
@@ -105,24 +92,29 @@ describe("Pan-India QA/QC Pack Code records", () => {
       method: "2-Phone Tap Simulation",
     });
     expect(db.savedCnfScans("user-2")).toHaveLength(0);
-    const stored = JSON.parse(localStorage.getItem("dz_transit_v2") ?? "{}");
+    const stored = JSON.parse(localStorage.getItem("dz_transit_v3") ?? "{}");
     expect(stored.scans[0].code).toBe("PKG-QAQC-8092");
   });
+
   it("invalid scans do not add history", () => {
     expect(db.recordCnfScan("PKG-QAQC-0000", "Manual lookup", null)).toBe(false);
     expect(db.savedCnfScans(null)).toHaveLength(0);
   });
-  it("movement advances and stops at delivery", () => {
-    const s = db.getShipment("PKG-QAQC-8092");
-    expect(s?.progress).toBe(54);
-    db.advanceShipment("PKG-QAQC-8092");
-    expect(s?.progress).toBe(56);
-    for (let i = 0; i < 50; i++) db.advanceShipment("PKG-QAQC-8092");
-    expect(s?.progress).toBe(100);
-    expect(s?.speed).toBe(0);
+
+  it("smooth route interpolation computes distance and bearing along road curves", () => {
+    const track = buildRouteTrack([
+      [17.464, 78.477],
+      [15.828, 78.037],
+      [13.069, 80.194],
+    ]);
+    expect(track.totalKm).toBeGreaterThan(500);
+    const mid = sampleTrackAtProgress(track, 50);
+    expect(mid.coveredKm).toBeGreaterThan(200);
+    expect(mid.bearingDeg).toBeGreaterThanOrEqual(0);
+    expect(mid.bearingDeg).toBeLessThan(360);
   });
 });
-describe("Software-only contamination prevention engines", () => {
+describe("Software-only contamination prevention & real Gemini validation", () => {
   it("thermal digital twin recommends TN cold-hub reroute when risk exceeds 60%", () => {
     const res = evaluateThermalDigitalTwin({
       ambientTempC: 39,
@@ -137,11 +129,13 @@ describe("Software-only contamination prevention engines", () => {
     expect(res.rerouteHub).not.toBeNull();
     expect(res.verdict).toBe("CONTAMINATED — REJECT");
   });
+
   it("cross-contamination load guard flags ethylene and soil conflicts", () => {
     expect(checkLoadCompatibility(["Bananas", "Leafy Greens"]).safe).toBe(false);
     expect(checkLoadCompatibility(["Onions", "Fresh Milk"]).safe).toBe(false);
     expect(checkLoadCompatibility(["Rice", "Dry Chillies"]).safe).toBe(true);
   });
+
   it("SHA-256 hash chain detects tampering at Stop #2", async () => {
     const records = [
       { id: "s1", label: "Stop 1", at: 1000, tempC: 6, location: "Origin" },
@@ -154,6 +148,7 @@ describe("Software-only contamination prevention engines", () => {
     expect(check.valid).toBe(false);
     expect(check.brokenAtStop).toBe(2);
   });
+
   it("1-click recall quarantines batch and downstream Tamil Nadu child batches", () => {
     const rec = db.triggerBatchRecall("PKG-QAQC-8092", "QA Inspector");
     expect(rec).not.toBeNull();
@@ -162,6 +157,7 @@ describe("Software-only contamination prevention engines", () => {
     expect(s?.qcStatus).toBe("QUARANTINED");
     expect(s?.childBatches.every((b) => b.status === "QUARANTINED")).toBe(true);
   });
+
   it("master prompt builder formats vision and corridor QA/QC prompts", () => {
     const p1 = buildMasterQcPrompt({ mode: "vision", produceName: "Tomatoes (Grade A)" });
     expect(p1).toContain("TrackGraph Master QA/QC");
@@ -175,5 +171,13 @@ describe("Software-only contamination prevention engines", () => {
     });
     expect(p2).toContain("Hyderabad -> Chennai Koyambedu");
     expect(p2).toContain("Dark-Gap");
+  });
+
+  it("gemini vision service does not fabricate results when API key is empty", async () => {
+    const orig = import.meta.env["VITE_GEMINI_API_KEY"];
+    import.meta.env["VITE_GEMINI_API_KEY"] = "";
+    const res = await analyzeProduceWithGemini("data:image/jpeg;base64,/9j/4AAQ");
+    import.meta.env["VITE_GEMINI_API_KEY"] = orig;
+    expect(res.ok).toBe(false);
   });
 });

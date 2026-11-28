@@ -1,68 +1,87 @@
-import { Camera, CheckCircle2, RefreshCw, ShieldCheck, Sparkles, SwitchCamera } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import {
+  AlertTriangle,
+  Camera,
+  CheckCircle2,
+  Droplets,
+  RefreshCw,
+  ShieldCheck,
+  Sparkles,
+  SwitchCamera,
+} from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { analyzeProducePhoto } from "@/services/geminiVisionService";
+import { Gauge } from "@/components/app/bits";
+import { analyzeProduceWithGemini } from "@/services/geminiVisionService";
 
 /**
- * Embedded Live Camera Capture & Auto AI Contamination Scanner.
- * Strictly zero file inputs or gallery uploads — captures live video frames (with Demo Produce Feed fallback when no camera hardware exists).
+ * Effortless 1-Tap Real Phone Camera (Front & Back) -> Real Gemini 2.5 Flash AI Produce QC Scanner.
+ * Strictly zero file inputs, zero gallery uploads, and zero fake/mocked scan results.
  * @param {{
  *   packCode: string,
- *   produceName: string,
- *   originCity: string,
- *   destinationHub: string,
- *   locationName: string,
- *   onAnalyzed: (result: import("@/services/geminiVisionService").VisionQcResult, previewUrl: string) => void,
+ *   produceName?: string,
+ *   originCity?: string,
+ *   destinationHub?: string,
+ *   locationName?: string,
+ *   onAnalyzed?: (report: import("@/services/geminiVisionService").GeminiProduceReport, previewUrl: string) => void,
  * }} props
  */
 export function LiveCameraQCScanner({
   packCode,
-  produceName,
-  originCity,
-  destinationHub,
-  locationName,
+  produceName = "",
+  originCity = "",
+  destinationHub = "",
   onAnalyzed,
 }) {
   const videoRef = useRef(/** @type {HTMLVideoElement | null} */ (null));
-  const demoCanvasRef = useRef(/** @type {HTMLCanvasElement | null} */ (null));
   const captureCanvasRef = useRef(/** @type {HTMLCanvasElement | null} */ (null));
   const streamRef = useRef(/** @type {MediaStream | null} */ (null));
 
   const [facingMode, setFacingMode] = useState(
     /** @type {"environment" | "user"} */ ("environment"),
   );
-  const [cameraMode, setCameraMode] = useState(
-    /** @type {"starting" | "live" | "demo"} */ ("starting"),
+  const [cameraState, setCameraState] = useState(
+    /** @type {"starting" | "ready" | "error"} */ ("starting"),
   );
   const [cameraError, setCameraError] = useState("");
-  const [scanningFrame, setScanningFrame] = useState(false);
+  const [analyzing, setAnalyzing] = useState(false);
   const [capturedUrl, setCapturedUrl] = useState("");
-  const [latestResult, setLatestResult] = useState(
-    /** @type {import("@/services/geminiVisionService").VisionQcResult | null} */ (null),
+  const [apiError, setApiError] = useState("");
+  const [report, setReport] = useState(
+    /** @type {import("@/services/geminiVisionService").GeminiProduceReport | null} */ (null),
   );
+  const [cameraNonce, setCameraNonce] = useState(0);
 
-  // Start rear/front physical camera or cleanly fall back to Live Demo Produce Feed
+  const stopTracks = useCallback(() => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+  }, []);
+
   useEffect(() => {
     let active = true;
-    const stopStream = () => {
-      streamRef.current?.getTracks().forEach((t) => t.stop());
-      streamRef.current = null;
-    };
 
     const startCamera = async () => {
-      stopStream();
-      setCameraMode("starting");
+      stopTracks();
+      setCameraState("starting");
       setCameraError("");
+
       if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
         if (active) {
-          setCameraMode("demo");
-          setCameraError("Camera API unavailable here — using Live Demo Produce Feed.");
+          setCameraState("error");
+          setCameraError(
+            "Camera access requires HTTPS or localhost with a supported camera browser.",
+          );
         }
         return;
       }
+
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode },
+          video: { facingMode: { ideal: facingMode } },
           audio: false,
         });
         if (!active) {
@@ -74,264 +93,304 @@ export function LiveCameraQCScanner({
           videoRef.current.srcObject = stream;
           await videoRef.current.play().catch(() => undefined);
         }
-        setCameraMode("live");
-      } catch {
-        if (active) {
-          setCameraMode("demo");
-          setCameraError(
-            "No physical camera detected or permission denied — Live Demo Produce Feed active.",
-          );
-        }
+        setCameraState("ready");
+      } catch (err) {
+        if (!active) return;
+        const msg =
+          err instanceof Error
+            ? err.message
+            : "Camera permission denied or no camera hardware found.";
+        setCameraState("error");
+        setCameraError(
+          `Could not open ${facingMode === "environment" ? "back" : "front"} camera: ${msg}`,
+        );
       }
     };
 
     void startCamera();
     return () => {
       active = false;
-      stopStream();
+      stopTracks();
     };
-  }, [facingMode]);
+  }, [facingMode, cameraNonce, stopTracks]);
 
-  // Animate Live Demo Produce Feed when running on headless/camera-less desktop
-  useEffect(() => {
-    if (cameraMode !== "demo") return;
-    let raf = 0;
-    const draw = (time = 0) => {
-      const c = demoCanvasRef.current;
-      if (c) {
-        const ctx = c.getContext("2d");
-        if (ctx) {
-          const w = c.width;
-          const h = c.height;
-          ctx.fillStyle = "#ECFDF5";
-          ctx.fillRect(0, 0, w, h);
-          // Draw fresh produce crates grid
-          for (let row = 0; row < 2; row++) {
-            for (let col = 0; col < 3; col++) {
-              const cx = 75 + col * 115;
-              const cy = 85 + row * 100;
-              ctx.fillStyle = (row + col) % 2 === 0 ? "#10B981" : "#047857";
-              ctx.beginPath();
-              ctx.arc(cx, cy, 34 + Math.sin(time / 600 + col) * 1.5, 0, Math.PI * 2);
-              ctx.fill();
-              ctx.fillStyle = "#A7F3D0";
-              ctx.beginPath();
-              ctx.arc(cx - 10, cy - 10, 9, 0, Math.PI * 2);
-              ctx.fill();
-            }
-          }
-          ctx.fillStyle = "rgba(4, 120, 87, 0.88)";
-          ctx.fillRect(0, h - 32, w, 32);
-          ctx.fillStyle = "#FFFFFF";
-          ctx.font = "bold 12px Inter, sans-serif";
-          ctx.fillText(
-            `LIVE DEMO PRODUCE FEED · ${produceName} · ${new Date().toLocaleTimeString()}`,
-            12,
-            h - 12,
-          );
-        }
-      }
-      raf = requestAnimationFrame(draw);
-    };
-    raf = requestAnimationFrame(draw);
-    return () => cancelAnimationFrame(raf);
-  }, [cameraMode, produceName]);
+  const handleFlipCamera = () => {
+    stopTracks();
+    setFacingMode((m) => (m === "environment" ? "user" : "environment"));
+  };
 
-  const handleCaptureAndScan = async () => {
-    if (scanningFrame) return;
-    const outCanvas = captureCanvasRef.current;
-    if (!outCanvas) return;
-    const w = 420;
-    const h = 270;
-    outCanvas.width = w;
-    outCanvas.height = h;
-    const ctx = outCanvas.getContext("2d");
-    if (!ctx) return;
-
-    if (cameraMode === "live" && videoRef.current && videoRef.current.videoWidth > 0) {
-      ctx.drawImage(videoRef.current, 0, 0, w, h);
-    } else if (demoCanvasRef.current) {
-      ctx.drawImage(demoCanvasRef.current, 0, 0, w, h);
-    } else {
-      ctx.fillStyle = "#ECFDF5";
-      ctx.fillRect(0, 0, w, h);
+  const handleCaptureAndAnalyze = async () => {
+    if (analyzing || cameraState !== "ready") return;
+    const video = videoRef.current;
+    const canvas = captureCanvasRef.current;
+    if (!video || !canvas || video.videoWidth === 0 || video.videoHeight === 0) {
+      setApiError("Camera stream is still warming up. Wait a moment and tap Capture again.");
+      return;
     }
 
-    // Stamp anti-fraud live capture watermark (Pack Code + Timestamp + Location)
-    const stampTime = new Date().toLocaleString("en-IN", {
-      day: "2-digit",
-      month: "short",
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-    });
-    ctx.fillStyle = "rgba(15, 23, 42, 0.78)";
-    ctx.fillRect(0, h - 42, w, 42);
-    ctx.fillStyle = "#10B981";
-    ctx.font = "bold 11px Inter, sans-serif";
-    ctx.fillText(`TRACKGRAPH LIVE CAPTURE · ${packCode}`, 10, h - 24);
-    ctx.fillStyle = "#FFFFFF";
-    ctx.font = "11px Inter, sans-serif";
-    ctx.fillText(`${stampTime} · ${locationName}`, 10, h - 8);
+    // Resize to max 1024px width and compress as JPEG 0.85 for fast Gemini Vision upload
+    const scale = Math.min(1, 1024 / video.videoWidth);
+    canvas.width = Math.round(video.videoWidth * scale);
+    canvas.height = Math.round(video.videoHeight * scale);
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const jpegUrl = canvas.toDataURL("image/jpeg", 0.85);
 
-    const watermarkedUrl = outCanvas.toDataURL("image/jpeg", 0.85);
-    setCapturedUrl(watermarkedUrl);
-    setScanningFrame(true);
+    setCapturedUrl(jpegUrl);
+    setApiError("");
+    setReport(null);
+    setAnalyzing(true);
 
     try {
-      const { result, previewUrl } = await analyzeProducePhoto(watermarkedUrl, produceName, {
+      const res = await analyzeProduceWithGemini(jpegUrl, {
+        produceName,
         originCity,
         destinationHub,
       });
-      setLatestResult(result);
-      onAnalyzed(result, previewUrl);
+      if (!res.ok) {
+        setApiError(res.error);
+        return;
+      }
+      setReport(res.report);
+      if (res.report.isFoodProduce) {
+        onAnalyzed?.(res.report, res.previewUrl);
+      }
     } finally {
-      setScanningFrame(false);
+      setAnalyzing(false);
     }
+  };
+
+  const handleRetake = () => {
+    setCapturedUrl("");
+    setReport(null);
+    setApiError("");
   };
 
   return (
     <div className="space-y-4">
-      <div className="relative overflow-hidden rounded-xl border bg-[#0F172A]">
-        {cameraMode === "live" ? (
+      <div className="relative overflow-hidden rounded-2xl border bg-[#0F172A]">
+        {capturedUrl ? (
+          <img
+            src={capturedUrl}
+            alt="Captured produce frame"
+            className="h-64 w-full object-cover sm:h-72"
+          />
+        ) : (
           <video
             ref={videoRef}
             playsInline
             muted
             autoPlay
-            className="h-56 w-full object-cover"
-            aria-label="Live produce QC camera viewfinder"
-          />
-        ) : (
-          <canvas
-            ref={demoCanvasRef}
-            width={420}
-            height={270}
-            className="h-56 w-full object-cover"
-            aria-label="Live demo produce feed"
+            className={`h-64 w-full object-cover sm:h-72 ${
+              facingMode === "user" ? "-scale-x-100" : ""
+            }`}
+            aria-label="Live camera viewfinder"
           />
         )}
 
-        {/* Emerald AI Scanning Frame / Reticle Overlay */}
-        <div className="pointer-events-none absolute inset-4 rounded-xl border-2 border-[#10B981]/80">
-          <span className="absolute -left-0.5 -top-0.5 size-4 border-l-4 border-t-4 border-[#10B981]" />
-          <span className="absolute -right-0.5 -top-0.5 size-4 border-r-4 border-t-4 border-[#10B981]" />
-          <span className="absolute -bottom-0.5 -left-0.5 size-4 border-b-4 border-l-4 border-[#10B981]" />
-          <span className="absolute -bottom-0.5 -right-0.5 size-4 border-b-4 border-r-4 border-[#10B981]" />
-          {scanningFrame && (
-            <div className="pt-laser-line absolute inset-x-0 h-0.5 bg-[#10B981] shadow-[0_0_10px_#10B981]" />
-          )}
-        </div>
-
-        {/* Captured Frame Laser Overlay */}
-        {scanningFrame && capturedUrl && (
-          <div className="absolute inset-0 bg-[#0F172A]/50">
-            <img
-              src={capturedUrl}
-              alt="Scanning captured crate"
-              className="h-full w-full object-cover opacity-80"
-            />
-            <div className="pt-laser-line absolute inset-x-4 h-1 bg-[#10B981] shadow-[0_0_14px_#10B981]" />
-            <span className="absolute left-4 top-4 rounded-full bg-[#047857] px-3 py-1 text-[11px] font-bold text-white">
-              AI Laser Scan Active…
+        {/* Emerald Viewfinder Reticle Overlay */}
+        {!capturedUrl && cameraState === "ready" && (
+          <div className="pointer-events-none absolute inset-4 rounded-xl border-2 border-[#10B981]/80">
+            <span className="absolute -left-0.5 -top-0.5 size-5 border-l-4 border-t-4 border-[#10B981]" />
+            <span className="absolute -right-0.5 -top-0.5 size-5 border-r-4 border-t-4 border-[#10B981]" />
+            <span className="absolute -bottom-0.5 -left-0.5 size-5 border-b-4 border-l-4 border-[#10B981]" />
+            <span className="absolute -bottom-0.5 -right-0.5 size-5 border-b-4 border-r-4 border-[#10B981]" />
+            <span className="absolute bottom-2 left-1/2 -translate-x-1/2 rounded-full bg-[#0F172A]/75 px-3 py-1 text-[11px] font-semibold text-white">
+              Center fruit or vegetable inside frame (
+              {facingMode === "environment" ? "Back" : "Front"} Camera)
             </span>
           </div>
         )}
 
-        <div className="absolute right-3 top-3 flex gap-1.5">
-          <Button
-            type="button"
-            size="icon"
-            variant="secondary"
-            className="size-8 rounded-full bg-white/90 text-[#0F172A] hover:bg-white"
-            title="Flip Camera"
-            aria-label="Flip Camera"
-            onClick={() => setFacingMode((m) => (m === "environment" ? "user" : "environment"))}
-          >
-            <SwitchCamera className="size-4" />
-          </Button>
-        </div>
+        {/* Laser Scanning Animation during real Gemini API call */}
+        {analyzing && (
+          <div className="absolute inset-0 bg-[#0F172A]/45">
+            <div className="pt-laser-line absolute inset-x-4 h-1 bg-[#10B981] shadow-[0_0_14px_#10B981]" />
+            <span className="absolute left-4 top-4 rounded-full bg-[#047857] px-3 py-1 text-xs font-bold text-white">
+              Analyzing with Gemini 2.5 Flash…
+            </span>
+          </div>
+        )}
+
+        {cameraState === "starting" && !capturedUrl && (
+          <div className="absolute inset-0 flex items-center justify-center bg-[#0F172A]/70 text-xs font-semibold text-white">
+            Starting {facingMode === "environment" ? "rear" : "front"} camera…
+          </div>
+        )}
+
+        {cameraState === "error" && !capturedUrl && (
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[#0F172A]/90 p-5 text-center text-white">
+            <AlertTriangle className="size-8 text-[#DC2626]" />
+            <p className="max-w-sm text-xs leading-5">{cameraError}</p>
+            <div className="flex flex-wrap justify-center gap-2">
+              <Button type="button" size="sm" onClick={() => setCameraNonce((n) => n + 1)}>
+                <RefreshCw className="size-4" />
+                Retry Camera
+              </Button>
+              <Button type="button" size="sm" variant="secondary" onClick={handleFlipCamera}>
+                <SwitchCamera className="size-4" />
+                Try {facingMode === "environment" ? "Front" : "Back"} Camera
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {!capturedUrl && (
+          <div className="absolute right-3 top-3">
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              onClick={handleFlipCamera}
+              className="gap-1.5 rounded-full bg-white/95 text-xs font-bold text-[#0F172A] shadow-sm hover:bg-white"
+            >
+              <SwitchCamera className="size-4 text-primary" />
+              Flip Camera ({facingMode === "environment" ? "Back" : "Front"})
+            </Button>
+          </div>
+        )}
       </div>
 
-      {/* Hidden snapshot canvas */}
+      {/* Hidden offscreen canvas for JPEG compression */}
       <canvas ref={captureCanvasRef} className="hidden" aria-hidden="true" />
 
-      {cameraError && (
-        <p className="rounded-lg bg-tint px-3 py-2 text-[11px] font-medium text-primary">
-          {cameraError}
-        </p>
-      )}
-
       <div className="flex flex-wrap gap-2">
-        <Button
-          type="button"
-          className="flex-1 bg-[#10B981] text-white hover:bg-[#047857]"
-          disabled={scanningFrame}
-          onClick={() => void handleCaptureAndScan()}
-        >
-          <Camera className="size-4" />
-          {scanningFrame ? "Scanning Live Frame…" : "Capture & Scan Live Photo"}
-        </Button>
-        {capturedUrl && !scanningFrame && (
+        {!capturedUrl ? (
+          <Button
+            type="button"
+            className="flex-1 bg-[#10B981] text-white hover:bg-[#047857]"
+            disabled={analyzing || cameraState !== "ready"}
+            onClick={() => void handleCaptureAndAnalyze()}
+          >
+            <Camera className="size-4" />
+            Capture &amp; Analyze Now
+          </Button>
+        ) : (
           <Button
             type="button"
             variant="outline"
-            size="icon"
-            title="Reset preview"
-            aria-label="Reset preview"
-            onClick={() => {
-              setCapturedUrl("");
-              setLatestResult(null);
-            }}
+            className="flex-1"
+            disabled={analyzing}
+            onClick={handleRetake}
           >
             <RefreshCw className="size-4" />
+            Retake Photo
           </Button>
         )}
       </div>
 
-      {latestResult && (
+      {/* Honest API Error Banner */}
+      {apiError && (
+        <div
+          role="alert"
+          className="rounded-xl border border-destructive/40 bg-destructive/10 p-4 text-xs text-destructive"
+        >
+          <p className="font-bold">Gemini Produce Scan Error</p>
+          <p className="mt-1 leading-5">{apiError}</p>
+          <div className="mt-3 flex gap-2">
+            <Button type="button" size="sm" variant="outline" onClick={handleRetake}>
+              Retake Photo
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {/* Honest Non-Food Rejection Card */}
+      {report && !report.isFoodProduce && (
+        <div role="status" className="rounded-xl border bg-tint p-4 text-xs">
+          <p className="font-bold text-primary">No fruit or vegetable detected in the frame</p>
+          <p className="mt-1 text-muted-foreground">
+            Detected: {report.detectedItem}. Point your camera at a real fruit or vegetable item and
+            tap Retake.
+          </p>
+          <Button type="button" size="sm" className="mt-3" onClick={handleRetake}>
+            Retake Photo
+          </Button>
+        </div>
+      )}
+
+      {/* Real Gemini AI Produce QC Report */}
+      {report && report.isFoodProduce && (
         <div className="rounded-xl border bg-canvas p-4 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 font-bold text-primary">
+            <span className="inline-flex items-center gap-1.5 text-sm font-bold text-primary">
               <Sparkles className="size-4" />
-              Live AI QC Analysis
+              {report.detectedItem}
             </span>
             <span
-              className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
-                latestResult.condition === "CONTAMINATED — REJECT"
+              className={`rounded-full px-3 py-1 text-[11px] font-bold ${
+                report.qcVerdict === "CONTAMINATED — REJECT"
                   ? "bg-destructive text-white"
                   : "bg-tint text-primary"
               }`}
             >
-              {latestResult.condition}
+              {report.qcVerdict}
             </span>
           </div>
-          <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
-            <div className="rounded-lg border bg-card p-2">
-              <p className="text-[10px] text-muted-foreground">Freshness</p>
-              <p className="font-bold text-primary">{latestResult.qcScore}%</p>
+
+          <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div className="flex flex-col items-center rounded-xl border bg-card p-2">
+              <Gauge
+                value={report.freshnessPercent}
+                min={0}
+                max={100}
+                label="Freshness"
+                unit="%"
+                ok={report.freshnessPercent >= 70}
+              />
             </div>
-            <div className="rounded-lg border bg-card p-2">
-              <p className="text-[10px] text-muted-foreground">Defects</p>
-              <p className="font-bold">{latestResult.defects}</p>
+            <div className="flex flex-col items-center rounded-xl border bg-card p-2">
+              <Gauge
+                value={report.moistureContentPercent}
+                min={0}
+                max={100}
+                label="Moisture"
+                unit="%"
+                ok={report.moistureContentPercent >= 60 && report.moistureContentPercent <= 95}
+              />
             </div>
-            <div className="rounded-lg border bg-card p-2">
-              <p className="text-[10px] text-muted-foreground">Mold / Risk</p>
-              <p className="font-bold">{latestResult.moldRisk}</p>
+            <div className="flex flex-col justify-center rounded-xl border bg-card p-3">
+              <p className="text-[10px] uppercase text-muted-foreground">Contamination Risk</p>
+              <p
+                className={`mt-1 text-xl font-bold ${
+                  report.contaminationRiskPercent >= 50 ? "text-destructive" : "text-primary"
+                }`}
+              >
+                {report.contaminationRiskPercent}%
+              </p>
+              <p className="mt-1 text-[10px] text-muted-foreground">QA {report.qaScore}/100</p>
             </div>
-            <div className="rounded-lg border bg-card p-2">
-              <p className="text-[10px] text-muted-foreground">Safe Window</p>
-              <p className="font-bold text-primary">{latestResult.safeWindowLabel}</p>
+            <div className="flex flex-col justify-center rounded-xl border bg-card p-3">
+              <p className="text-[10px] uppercase text-muted-foreground">Safe Window</p>
+              <p className="mt-1 font-bold text-primary">{report.safeConsumptionWindow}</p>
             </div>
           </div>
-          <p className="mt-2 text-muted-foreground">{latestResult.summary}</p>
-          <p className="mt-1 flex items-center gap-1 font-semibold text-foreground">
-            <ShieldCheck className="size-3.5 text-primary" />
-            {latestResult.recommendation}
+
+          <div className="mt-3 space-y-1.5 rounded-xl border bg-card p-3">
+            <p>
+              <strong>Surface Condition:</strong> {report.surfaceCondition}
+            </p>
+            <p>
+              <strong>Defects Detected:</strong>{" "}
+              {report.defectsDetected.length ? report.defectsDetected.join(", ") : "None"}
+            </p>
+            <p className="flex items-start gap-1.5">
+              <Droplets className="mt-0.5 size-3.5 shrink-0 text-primary" />
+              <span>
+                <strong>Storage:</strong> {report.storageRecommendation}
+              </span>
+            </p>
+            <p className="text-muted-foreground">{report.detailedExplanation}</p>
+          </div>
+
+          <p className="mt-2 flex items-center gap-1 text-[10px] font-medium text-primary">
+            <CheckCircle2 className="size-3.5" />
+            Verified by Gemini 2.5 Flash Vision &amp; archived to {packCode}
           </p>
           <p className="mt-1 flex items-center gap-1 text-[10px] text-muted-foreground">
-            <CheckCircle2 className="size-3 text-primary" />
-            Watermarked frame &amp; AI verdict saved to {packCode} ({latestResult.source})
+            <ShieldCheck className="size-3.5 text-primary" />
+            Live timestamped camera proof attached for QA/QC claims
           </p>
         </div>
       )}

@@ -10,31 +10,54 @@ import {
 
 const env = import.meta.env;
 export const firebaseConfig = {
-  apiKey: env.VITE_FIREBASE_API_KEY,
-  authDomain: env.VITE_FIREBASE_AUTH_DOMAIN,
-  projectId: env.VITE_FIREBASE_PROJECT_ID,
-  storageBucket: env.VITE_FIREBASE_STORAGE_BUCKET,
-  messagingSenderId: env.VITE_FIREBASE_MESSAGING_SENDER_ID,
-  appId: env.VITE_FIREBASE_APP_ID,
-  measurementId: env.VITE_FIREBASE_MEASUREMENT_ID,
+  apiKey: env.VITE_FIREBASE_API_KEY?.trim() ?? "",
+  authDomain: env.VITE_FIREBASE_AUTH_DOMAIN?.trim() ?? "",
+  projectId: env.VITE_FIREBASE_PROJECT_ID?.trim() ?? "",
+  storageBucket: env.VITE_FIREBASE_STORAGE_BUCKET?.trim() ?? "",
+  messagingSenderId: env.VITE_FIREBASE_MESSAGING_SENDER_ID?.trim() ?? "",
+  appId: env.VITE_FIREBASE_APP_ID?.trim() ?? "",
+  measurementId: env.VITE_FIREBASE_MEASUREMENT_ID?.trim() ?? "",
 };
-export const firebaseConfigured = () => !!firebaseConfig.apiKey && typeof window !== "undefined";
 
-/** @type {{app:import('firebase/app').FirebaseApp,auth:import('firebase/auth').Auth,db:import('firebase/firestore').Firestore,googleProvider:GoogleAuthProvider} | null} */
+export const firebaseConfigured = () =>
+  Boolean(firebaseConfig.apiKey && firebaseConfig.projectId) && typeof window !== "undefined";
+
+/** @type {{app:import('firebase/app').FirebaseApp,auth:import('firebase/auth').Auth|null,db:import('firebase/firestore').Firestore|null,googleProvider:GoogleAuthProvider} | null} */
 let fb = null;
+
 export function getFirebase() {
   if (fb) return fb;
+  if (!firebaseConfig.apiKey || !firebaseConfig.projectId) {
+    const err = new Error(
+      "Firebase API configuration is missing. Check VITE_FIREBASE_* environment variables.",
+    );
+    /** @type {any} */ (err).code = "auth/invalid-api-key";
+    throw err;
+  }
   const app = getApps()[0] ?? initializeApp(firebaseConfig);
   const googleProvider = new GoogleAuthProvider();
   googleProvider.setCustomParameters({ prompt: "select_account" });
-  let db;
+
+  let auth = null;
+  try {
+    auth = getAuth(app);
+  } catch (e) {
+    console.warn("Firebase Auth init warning:", e);
+  }
+
+  let db = null;
   try {
     db = initializeFirestore(app, {
       localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
     });
   } catch {
-    db = getFirestore(app);
+    try {
+      db = getFirestore(app);
+    } catch (e) {
+      console.warn("Firestore init warning:", e);
+    }
   }
-  fb = { app, auth: getAuth(app), db, googleProvider };
+
+  fb = { app, auth, db, googleProvider };
   return fb;
 }

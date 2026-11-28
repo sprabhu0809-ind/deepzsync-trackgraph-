@@ -38,11 +38,13 @@ export async function broadcastNfcTap(packCode, senderName = "Field Operator") {
   if (firebaseConfigured()) {
     try {
       const { db } = getFirebase();
-      await setDoc(doc(db, "liveTaps", "activeTap"), {
-        ...payload,
-        serverAt: serverTimestamp(),
-      });
-      cloudSynced = true;
+      if (db) {
+        await setDoc(doc(db, "liveTaps", "activeTap"), {
+          ...payload,
+          serverAt: serverTimestamp(),
+        });
+        cloudSynced = true;
+      }
     } catch (e) {
       console.warn("Firestore liveTaps broadcast fallback to local sync:", e);
     }
@@ -76,15 +78,17 @@ export function listenForNearbyTap(onReceive) {
   if (firebaseConfigured()) {
     try {
       const { db } = getFirebase();
-      unsubFirestore = onSnapshot(
-        doc(db, "liveTaps", "activeTap"),
-        (snap) => {
-          if (snap.exists()) deliver(snap.data(), "Firestore liveTaps Sync");
-        },
-        (err) => {
-          console.warn("Firestore liveTaps listener fallback:", err?.message ?? err);
-        },
-      );
+      if (db) {
+        unsubFirestore = onSnapshot(
+          doc(db, "liveTaps", "activeTap"),
+          (snap) => {
+            if (snap.exists()) deliver(snap.data(), "Firestore liveTaps Sync");
+          },
+          (err) => {
+            console.warn("Firestore liveTaps listener fallback:", err?.message ?? err);
+          },
+        );
+      }
     } catch {
       // Ignore Firestore init errors
     }

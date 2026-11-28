@@ -70,7 +70,7 @@ export function Gateway({ open, onClose }: { open: boolean; onClose: () => void 
         return;
       }
       setBusy(true);
-      const r = await auth.login(identifier, f.password);
+      const r = await auth.login(identifier.trim(), f.password);
       setBusy(false);
       if (!r.ok) {
         setErrors({ form: r.error });
@@ -80,7 +80,19 @@ export function Gateway({ open, onClose }: { open: boolean; onClose: () => void 
       onClose();
       return;
     }
-    const parsed = schema.safeParse(f);
+
+    const trimmed = {
+      ...f,
+      name: f.name.trim(),
+      email: f.email.trim(),
+      phone: f.phone.trim(),
+    };
+    if (trimmed.password !== trimmed.confirm) {
+      setErrors({ confirm: "Passwords don't match", form: "Passwords do not match." });
+      return;
+    }
+
+    const parsed = schema.safeParse(trimmed);
     if (!parsed.success) {
       const next: Record<string, string> = {};
       parsed.error.issues.forEach((i) => {
@@ -93,6 +105,7 @@ export function Gateway({ open, onClose }: { open: boolean; onClose: () => void 
     const r = await auth.signup({ ...parsed.data, hub: "Chennai Hub" });
     setBusy(false);
     if (!r.ok) {
+      console.error("Registration failed:", r.code ?? "unknown", r.error);
       setErrors({ form: r.error });
       return;
     }

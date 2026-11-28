@@ -28,13 +28,38 @@ describe("Public access and profile rules", () => {
     expect(auth.getCurrentUser()).toBeNull();
     expect(auth.can(null).write).toBe(false);
   });
-  it("registration requires a valid email, phone and one of the three roles", () => {
+  it("registration requires a valid email, phone, matching passwords and one of the three roles", () => {
     expect(auth.validateSignup(profile)).toBeNull();
     expect(auth.validateSignup({ ...profile, email: "bad" })).not.toBeNull();
     expect(auth.validateSignup({ ...profile, phone: "12" })).not.toBeNull();
     expect(auth.validateSignup({ ...profile, password: "123" })).not.toBeNull();
+    expect(auth.validateSignup({ ...profile, confirm: "mismatch999" })).toBe(
+      "Passwords don't match.",
+    );
     expect(auth.ROLES).toEqual(["Buyer / Distributor", "Logistics Partner", "QA/QC Inspector"]);
     expect(auth.validateSignup({ ...profile, role: "Invalid role" })).not.toBeNull();
+  });
+  it("exposes specific Firebase auth error codes and falls back to code/message instead of generic text", () => {
+    expect(auth.authErrorMessage({ code: "auth/email-already-in-use" })).toContain(
+      "already registered",
+    );
+    expect(auth.authErrorMessage({ code: "auth/operation-not-allowed" })).toContain(
+      "Email/Password sign-up is not enabled",
+    );
+    expect(auth.authErrorMessage({ code: "auth/configuration-not-found" })).toContain(
+      "Firebase API configuration is missing or invalid",
+    );
+    expect(auth.authErrorMessage({ code: "auth/custom-error", message: "Custom" })).toBe(
+      "auth/custom-error",
+    );
+    expect(auth.authErrorMessage(new Error("Offline failure"))).toBe("Offline failure");
+  });
+  it("saves and reads localStorage profile fallback cleanly", () => {
+    auth.saveLocalProfileFallback("uid-123", { fullName: "Anika Buyer", role: "QA/QC Inspector" });
+    expect(auth.readLocalProfileFallback("uid-123")).toMatchObject({
+      fullName: "Anika Buyer",
+      role: "QA/QC Inspector",
+    });
   });
   it("weather shift is logged on >=3°C, >=15% humidity, or rain starting", () => {
     const base = { tempC: 30, humidity: 60, condition: "Clear" };

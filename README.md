@@ -78,6 +78,6 @@ npm run build
 
 ## Firestore Security & Deployment Notes
 
-- **Firebase Authorized Domains**: Add your deployment domain (https://deepzsync-trackgraph-three.vercel.app/home) under **Firebase Console → Authentication → Settings → Authorized domains** for Google Sign-In popups.
+- **Firebase Authorized Domains**: Add your deployment domain (https://deepzsync-trackgraph-three.vercel.app) under **Firebase Console → Authentication → Settings → Authorized domains** for Google Sign-In popups.
 - **Firestore Collections**: `users`, `companies`, `shipments`, `scanHistory`, `liveTaps`, `consentLogs`, and `recalls`. Publish scoped Firestore security rules before moving from demo persistence to shared multi-user production data.
 - **SPA Routing**: Included `vercel.json` rewrites all routes to `/index.html` to prevent 404 errors on direct deep links such as `/track/PKG-QAQC-8092`.
